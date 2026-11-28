@@ -686,3 +686,26 @@ body.has-tabbar { padding-bottom: calc(env(safe-area-inset-bottom) + 92px); }
 .invite-box .field-label strong { color: var(--text); font-weight: 600; }
 .invite-box input[type=text] { font-size: 17px; min-height: 46px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12); }
 .invite-houses label.inline { min-height: 40px; font-size: 16px; color: var(--text); }
+
+/* The chosen motion's settings: right under its row, in the same blue as the
+ * chosen tile, with a pointer up to it, so they clearly belong together. */
+.motion-controls {
+  grid-column: 1 / -1; position: relative; margin-top: 4px;
+  display: flex; flex-direction: column; padding: 4px 14px; border-radius: 14px;
+  background: color-mix(in srgb, var(--tint) 14%, var(--chip)); box-shadow: inset 0 0 0 2px var(--tint);
+}
+.motion-controls::before {
+  content: ''; position: absolute; top: -9px; width: 16px; height: 16px; transform: rotate(45deg);
+  background: color-mix(in srgb, var(--tint) 14%, var(--chip));
+  border-top: 2px solid var(--tint); border-left: 2px solid var(--tint); border-top-left-radius: 3px;
+}
+.motion-controls.point-left::before { left: calc(25% - 8px); }
+.motion-controls.point-right::before { right: calc(25% - 8px); }
+.motion-controls.point-none::before { display: none; }
+.motion-controls .setting { min-height: 50px; }
+.motion-controls .setting + .setting { border-top: .5px solid rgba(255, 255, 255, .12); }
+.motion-controls .speed-control input[type=range] { accent-color: #fff; }
+.motion-controls .control-note { margin: 2px 0 10px; color: rgba(235, 235, 245, .65); }
+.motion-tile.active { position: relative; z-index: 1; }
+/* In the gradient editor the settings sit under the whole motion grid. */
+.settings-stack { margin-top: 12px; }

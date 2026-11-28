@@ -414,30 +414,37 @@ export function cellsToStates(pos, cells, level = 1) {
 
 const PERIODS = {
   chase: { slow: 4, fast: 0.02 },    // seconds per light, along the string (also wave and comet)
+  twinkle: { slow: 8, fast: 0.3 },   // seconds per light: slow enough to read as a glimmer
   drift: { slow: 30, fast: 2 },      // seconds per light: a very slow slide
   breathe: { slow: 60, fast: 0.6 },  // seconds per fade down and back
-  shimmer: { slow: 3, fast: 0.15 },  // seconds per gentle flutter
-  pulse: { slow: 6, fast: 0.12 },    // seconds per blink
+  pulse: { slow: 6, fast: 0.12 },    // seconds per beat
   strobe: { slow: 1, fast: 0.06 },   // seconds per flash
 };
 
-// Every motion, in the order they're offered. "Travel" motions move the
-// pattern along the string (LIFX move); the others happen in place on each
-// strip (LIFX breathe/pulse waveforms). Wave and comet also shape the
-// pattern's brightness along the string before it moves.
+// Every motion, in the order they're offered, with gentle starting values.
+// "Travel" motions use LIFX's move effect, the only one that keeps a pattern
+// intact on a strip; wave, comet and twinkle shape the pattern's brightness
+// along the string first, then move it. The "in place" ones are LIFX
+// waveforms, which act on each strip as a whole (a pattern briefly becomes
+// one color), so they're kept shallow unless you turn Strength up.
+//   speed: 0 slow … 1 fast    depth (Strength): 0 subtle … 1 bold
 export const MOTIONS = [
   { type: 'none', name: 'Steady', help: 'Colors stay still' },
-  { type: 'chase', name: 'Chase', help: 'Colors travel along the lights', travel: true },
-  { type: 'wave', name: 'Wave', help: 'Soft bands of light roll down the line', travel: true },
-  { type: 'comet', name: 'Comet', help: 'Bright heads with fading tails', travel: true },
-  { type: 'drift', name: 'Color drift', help: 'Colors slide slowly all evening', travel: true },
-  { type: 'breathe', name: 'Breathe', help: 'Fades gently down and up' },
-  { type: 'shimmer', name: 'Shimmer', help: 'A quick, gentle flutter' },
-  { type: 'pulse', name: 'Pulse', help: 'Blinks in a steady beat' },
-  { type: 'strobe', name: 'Strobe', help: 'Fast flashes. Not for anyone sensitive to flashing light' },
+  { type: 'chase', name: 'Chase', help: 'Colors travel along the lights', travel: true, speed: 0.35 },
+  { type: 'wave', name: 'Wave', help: 'Soft bands of light roll down the line', travel: true, speed: 0.3, depth: 0.4 },
+  { type: 'comet', name: 'Comet', help: 'Bright heads with glowing tails', travel: true, speed: 0.4, depth: 0.6 },
+  { type: 'twinkle', name: 'Twinkle', help: 'Lights softly glimmer; colors stay put', travel: true, speed: 0.25, depth: 0.4 },
+  { type: 'drift', name: 'Color drift', help: 'Colors slide slowly all evening', travel: true, speed: 0.3 },
+  { type: 'breathe', name: 'Breathe', help: 'Each strip gently dims and comes back', speed: 0.3, depth: 0.35 },
+  { type: 'pulse', name: 'Pulse', help: 'A soft, steady beat', speed: 0.25, depth: 0.35 },
+  { type: 'strobe', name: 'Strobe', help: 'Fast flashes. Not for anyone sensitive to flashing light', speed: 0.6, depth: 0.8 },
 ];
 export const MOTION_TYPES = MOTIONS.map(m => m.type);
-export const isTravel = type => !!MOTIONS.find(m => m.type === type)?.travel;
+const motionInfo = type => MOTIONS.find(m => m.type === type) || MOTIONS[0];
+export const isTravel = type => !!motionInfo(type).travel;
+export const hasStrength = type => motionInfo(type).depth !== undefined;
+/** A motion with its own gentle starting speed and strength (keeps direction). */
+export const freshMotion = (type, dir = 'forward') => normalizeMotion(type, { dir, speed: motionInfo(type).speed, depth: motionInfo(type).depth });
 const OLD_SPEEDS = { slow: 0.2, medium: 0.5, fast: 0.8 }; // patterns saved before the slider
 export const DEFAULT_TO = 'brightness:0.05';
 
@@ -448,12 +455,15 @@ export const periodFor = (type, speed) => {
 
 export function normalizeMotion(effect, motion = {}) {
   if (effect && typeof effect === 'object') return normalizeMotion(effect.type, effect);
-  const type = effect === 'chase-back' ? 'chase' : MOTION_TYPES.includes(effect) ? effect : 'none';
+  // Older names: "chase-back" is chase backward; "shimmer" became twinkle.
+  const type = effect === 'chase-back' ? 'chase' : effect === 'shimmer' ? 'twinkle' : MOTION_TYPES.includes(effect) ? effect : 'none';
+  const info = motionInfo(type);
+  const unit = v => typeof v === 'number' && v >= 0 && v <= 1;
   return {
     type,
     dir: effect === 'chase-back' || motion?.dir === 'backward' ? 'backward' : 'forward',
-    speed: typeof motion?.speed === 'number' && motion.speed >= 0 && motion.speed <= 1 ? motion.speed
-      : OLD_SPEEDS[motion?.speed] ?? 0.5,
+    speed: unit(motion?.speed) ? motion.speed : OLD_SPEEDS[motion?.speed] ?? info.speed ?? 0.4,
+    depth: unit(motion?.depth) ? motion.depth : info.depth ?? 0.4,
     to: typeof motion?.to === 'string' && motion.to.length < 60 ? motion.to : DEFAULT_TO,
   };
 }
@@ -468,7 +478,7 @@ export const legacyEffect = mo => (mo.type === 'chase' ? (mo.dir === 'backward' 
 export function motionRequests(mo, selector, lights = [], prefs = {}) {
   if (!mo || mo.type === 'none') return [];
   if (isTravel(mo.type)) {
-    const perLight = periodFor(mo.type === 'drift' ? 'drift' : 'chase', mo.speed);
+    const perLight = periodFor(mo.type === 'drift' || mo.type === 'twinkle' ? mo.type : 'chase', mo.speed);
     // A strip laid "reversed" along the string has to move the other way to keep the flow.
     const body = (zones, reversed) => ({
       direction: (mo.dir === 'backward') !== !!reversed ? 'backward' : 'forward',
@@ -479,7 +489,17 @@ export function motionRequests(mo, selector, lights = [], prefs = {}) {
     if (!strips.length) return [{ selector, effect: 'move', body: body(40, false) }];
     return strips.map(l => ({ selector: `id:${l.id}`, effect: 'move', body: body(stripLength(l), prefs?.reversed?.[l.id]) }));
   }
-  const wave = { breathe: ['breathe', mo.to || DEFAULT_TO], pulse: ['pulse', mo.to || DEFAULT_TO], shimmer: ['breathe', 'brightness:0.55'], strobe: ['pulse', 'brightness:0'] }[mo.type];
+  // How far the in-place effects dip, from Strength. A chosen color (rather
+  // than just dimmer) is used as is.
+  const depth = typeof mo.depth === 'number' ? mo.depth : motionInfo(mo.type).depth ?? 0.4;
+  const dipTo = floor => (/^brightness:[\d.]+$/.test(mo.to || DEFAULT_TO) || mo.type === 'strobe'
+    ? `brightness:${Math.round(Math.max(0, floor) * 100) / 100}`
+    : mo.to);
+  const wave = {
+    breathe: ['breathe', dipTo(1 - 0.85 * depth)],
+    pulse: ['pulse', dipTo(1 - depth)],
+    strobe: ['pulse', dipTo(1 - depth)],
+  }[mo.type];
   if (!wave) return [];
   return [{ selector, effect: wave[0], body: { color: wave[1], period: periodFor(mo.type, mo.speed), cycles: 100000, persist: false, power_on: true } }];
 }
@@ -491,22 +511,31 @@ export function motionRequests(mo, selector, lights = [], prefs = {}) {
  */
 export function motionCells(cells, mo) {
   const n = cells.length;
+  const depth = typeof mo?.depth === 'number' ? mo.depth : motionInfo(mo?.type).depth ?? 0.4;
+  const scale = (x, f) => ({ c: x.c, b: x.b > 0 && f > 0 ? Math.max(0.01, Math.round(x.b * f * 100) / 100) : 0 });
   if (mo?.type === 'wave') {
-    const L = Math.max(8, Math.min(30, Math.round(n / 4))); // a few bands around the house
-    return cells.map((x, i) => {
-      const f = 0.5 + 0.5 * Math.cos((2 * Math.PI * i) / L);
-      return { c: x.c, b: x.b > 0 ? Math.max(0.01, Math.round(x.b * (0.1 + 0.9 * f) * 100) / 100) : 0 };
-    });
+    // Bands dip only as far as Strength says (subtle: to about 60%).
+    const L = Math.max(8, Math.min(30, Math.round(n / 4)));
+    return cells.map((x, i) => scale(x, 1 - depth + depth * (0.5 + 0.5 * Math.cos((2 * Math.PI * i) / L))));
   }
   if (mo?.type === 'comet') {
-    const S = Math.max(10, Math.min(24, Math.round(n / 4))); // comets this far apart
+    // Between comets the string keeps a soft glow, unless Strength is all the way up.
+    const S = Math.max(10, Math.min(24, Math.round(n / 4)));
     const tail = Math.round(S * 0.6);
+    const glow = 0.35 * (1 - depth);
     return cells.map((x, i) => {
       // How far behind its comet's head this light is (the head leads the way it moves).
       const d = mo.dir === 'backward' ? i % S : (S - (i % S)) % S;
       const f = d === 0 ? 1 : d < tail ? Math.exp(-d / (tail / 3)) : 0;
-      return { c: x.c, b: x.b > 0 && f > 0 ? Math.max(0.01, Math.round(x.b * f * 100) / 100) : 0 };
+      return scale(x, Math.max(glow, f));
     });
+  }
+  if (mo?.type === 'twinkle') {
+    // Each light a little different (with an occasional bright sparkle); as
+    // the slow move carries them along, the string seems to glimmer while its
+    // colors stay where they are.
+    const rnd = k => { const v = Math.sin(k * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); };
+    return cells.map((x, i) => scale(x, rnd(i) > 0.88 ? 1 : 1 - depth * (0.25 + 0.75 * rnd(i + 1000))));
   }
   return cells;
 }

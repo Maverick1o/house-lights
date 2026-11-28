@@ -9,11 +9,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="House Lights">
-  <meta name="app-version" content="2026.11.24-21">
+  <meta name="app-version" content="2026.11.28-1">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="styles.css?v=2026.11.24-21">
+  <link rel="stylesheet" href="styles.css?v=2026.11.28-1">
 </head>
 <body>
   <!-- Activity bar: what the app is doing right now -->
@@ -162,12 +162,26 @@
     <div class="card">
       <h3 class="first">Motion</h3>
       <div id="grad-motion" class="segmented motion-choices" role="group" aria-label="Motion"></div>
-      <div id="grad-motion-extra" class="motion-extra" hidden>
-        <button id="grad-dir" class="small">Forward →</button>
-        <div class="speed-control grow">
-          <span class="muted small">Slow</span>
-          <input id="grad-speed" type="range" min="0" max="100" step="1" aria-label="Speed, slow to fast">
-          <span class="muted small">Fast</span>
+      <div id="grad-motion-extra" class="motion-controls point-none settings-stack" hidden>
+        <div class="setting">
+          <span class="setting-name">Speed</span>
+          <div class="speed-control grow">
+            <span class="muted small">Slow</span>
+            <input id="grad-speed" type="range" min="0" max="100" step="1" aria-label="Speed, slow to fast">
+            <span class="muted small">Fast</span>
+          </div>
+        </div>
+        <div id="grad-strength-row" class="setting">
+          <span class="setting-name">Strength</span>
+          <div class="speed-control grow">
+            <span class="muted small">Subtle</span>
+            <input id="grad-strength" type="range" min="0" max="100" step="1" aria-label="Strength, subtle to bold">
+            <span class="muted small">Bold</span>
+          </div>
+        </div>
+        <div id="grad-dir-row" class="setting">
+          <span class="setting-name">Direction</span>
+          <button id="grad-dir" class="small grow">Forward →</button>
         </div>
       </div>
     </div>
@@ -277,6 +291,14 @@
             <span class="muted small">Slow</span>
             <input id="speed-slider" type="range" min="0" max="100" step="1" value="50" aria-label="Speed, slow to fast">
             <span class="muted small">Fast</span>
+          </div>
+        </div>
+        <div id="strength-row" class="opt-row">
+          <span class="muted small">Strength</span>
+          <div class="speed-control">
+            <span class="muted small">Subtle</span>
+            <input id="strength-slider" type="range" min="0" max="100" step="1" value="40" aria-label="Strength, subtle to bold">
+            <span class="muted small">Bold</span>
           </div>
         </div>
         <div id="to-row" class="opt-row column">
@@ -524,6 +546,6 @@
   </dialog>
 
 
-  <script src="app.js?v=2026.11.24-21"></script>
+  <script src="app.js?v=2026.11.28-1"></script>
 </body>
 </html>

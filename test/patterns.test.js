@@ -161,20 +161,27 @@ test('the single-sweep gradients run once across the lights with every stop a di
   assert.equal(BUILTIN.filter(b => b.layout === 'gradient').length, 25);
 });
 
-test('nine motions: travel ones move each strip, in-place ones use waveforms', () => {
-  assert.deepEqual(MOTIONS.map(m => m.type), ['none', 'chase', 'wave', 'comet', 'drift', 'breathe', 'shimmer', 'pulse', 'strobe']);
+test('nine motions: travel ones move each strip, in-place ones use gentle waveforms', () => {
+  assert.deepEqual(MOTIONS.map(m => m.type), ['none', 'chase', 'wave', 'comet', 'twinkle', 'drift', 'breathe', 'pulse', 'strobe']);
   const strips = [strip('a', 'A', 30), strip('b', 'B', 30)];
-  for (const type of ['wave', 'comet', 'drift']) {
-    const r = motionRequests({ type, speed: 0.5, dir: 'forward' }, 'group_id:g', strips);
+  for (const type of ['wave', 'comet', 'twinkle', 'drift']) {
+    const r = motionRequests(normalizeMotion(type), 'group_id:g', strips);
     assert.deepEqual(r.map(x => x.effect), ['move', 'move'], type);
   }
   const drift = motionRequests({ type: 'drift', speed: 0 }, 'group_id:g', [strips[0]])[0].body.period;
   assert.ok(drift / 30 >= 25, 'color drift is a slow slide');
-  const shimmer = motionRequests({ type: 'shimmer', speed: 0.5 }, 'group_id:g')[0];
-  assert.deepEqual([shimmer.effect, shimmer.body.color], ['breathe', 'brightness:0.55']);
-  const strobe = motionRequests({ type: 'strobe', speed: 1 }, 'group_id:g')[0];
-  assert.deepEqual([strobe.effect, strobe.body.color], ['pulse', 'brightness:0']);
-  assert.ok(strobe.body.period <= 0.1);
+  // Pulse by default only dips to about two-thirds brightness, never to off.
+  const pulse = motionRequests(normalizeMotion('pulse'), 'group_id:g')[0];
+  assert.equal(pulse.effect, 'pulse');
+  assert.ok(Number(pulse.body.color.split(':')[1]) >= 0.6, pulse.body.color);
+  const bold = motionRequests({ ...normalizeMotion('pulse'), depth: 1 }, 'group_id:g')[0];
+  assert.equal(bold.body.color, 'brightness:0', 'Strength all the way up goes to off');
+  const breathe = motionRequests(normalizeMotion('breathe'), 'group_id:g')[0];
+  assert.ok(Number(breathe.body.color.split(':')[1]) >= 0.6, breathe.body.color);
+  assert.ok(breathe.body.period >= 5, 'breathe starts slow');
+  const toColor = motionRequests({ ...normalizeMotion('breathe'), to: 'hue:200 saturation:1' }, 'group_id:g')[0];
+  assert.equal(toColor.body.color, 'hue:200 saturation:1', 'a chosen fade-to color is kept');
+  assert.equal(normalizeMotion('shimmer').type, 'twinkle', 'old shimmer patterns become twinkle');
 });
 
 test('a strip laid in reverse moves the other way, so the string flows as one', () => {
@@ -182,17 +189,24 @@ test('a strip laid in reverse moves the other way, so the string flows as one', 
   assert.deepEqual(r.map(x => x.body.direction), ['forward', 'backward']);
 });
 
-test('wave and comet shape brightness along the string; other motions leave the pattern alone', () => {
+test('wave, comet and twinkle shape brightness gently; Strength makes them bolder', () => {
   const cells = Array.from({ length: 40 }, () => cell(C.Red));
-  const wave = motionCells(cells, { type: 'wave' }).map(x => x.b);
-  assert.ok(Math.max(...wave) === 1 && Math.min(...wave) < 0.2, 'bright and dim bands');
-  assert.ok(wave.every(b => b > 0), 'never fully off');
-  const comet = motionCells(cells, { type: 'comet', dir: 'forward' }).map(x => x.b);
+  const wave = motionCells(cells, normalizeMotion('wave')).map(x => x.b);
+  assert.equal(Math.max(...wave), 1);
+  assert.ok(Math.min(...wave) >= 0.55, `subtle by default (${Math.min(...wave)})`);
+  const boldWave = motionCells(cells, { ...normalizeMotion('wave'), depth: 1 }).map(x => x.b);
+  assert.ok(Math.min(...boldWave) < 0.1, 'bold dips deep');
+  const comet = motionCells(cells, normalizeMotion('comet')).map(x => x.b);
   assert.equal(comet[0], 1, 'a bright head');
-  assert.ok(comet.includes(0), 'dark space between comets');
-  const fwd = motionCells(cells, { type: 'comet', dir: 'forward' }).map(x => x.b);
-  const back = motionCells(cells, { type: 'comet', dir: 'backward' }).map(x => x.b);
+  assert.ok(comet.every(b => b > 0), 'a soft glow between comets by default');
+  const boldComet = motionCells(cells, { ...normalizeMotion('comet'), depth: 1 }).map(x => x.b);
+  assert.ok(boldComet.includes(0), 'dark gaps only at full strength');
+  const fwd = motionCells(cells, { type: 'comet', dir: 'forward', depth: 1 }).map(x => x.b);
+  const back = motionCells(cells, { type: 'comet', dir: 'backward', depth: 1 }).map(x => x.b);
   assert.ok(fwd[fwd.length - 1] > 0 && back[1] > 0 && fwd[1] === 0, 'the tail trails behind the way it moves');
+  const twinkle = motionCells(cells, normalizeMotion('twinkle')).map(x => x.b);
+  assert.ok(new Set(twinkle).size > 5 && Math.min(...twinkle) >= 0.55 && twinkle.includes(1), 'varied, gentle, with sparkles');
+  assert.ok(motionCells(cells, normalizeMotion('twinkle')).every((x, i) => x.c === cells[i].c), 'colors stay put');
   assert.deepEqual(motionCells(cells, { type: 'chase' }), cells);
   const shaped = expandPattern({ id: 'p', loop: [cell(C.Red)], motion: { type: 'wave' } }, [strip('a', 'A', 40)], {});
   assert.ok(new Set(shaped.states.map(st => st.brightness)).size > 3, 'schedules paint the wave shape too');

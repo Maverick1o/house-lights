@@ -17,13 +17,13 @@
  */
 import {
   COLORS, C, cell, BUILTIN, isMultizone, stripLength, tile, cellsToStates, withDefaults, orderLights,
-  normalizeMotion, patternMotion, legacyEffect, motionRequests, motionCells, MOTIONS, isTravel, resolvePattern, DEFAULT_TO,
+  normalizeMotion, patternMotion, legacyEffect, motionRequests, motionCells, MOTIONS, isTravel, hasStrength, freshMotion, resolvePattern, DEFAULT_TO,
   builtinById, inSeason, CATEGORIES, layoutCells, spacingOf,
-} from './shared/patterns.js?v=2026.11.24-21';
-import * as P from './shared/patterns.js?v=2026.11.24-21';
-import * as core from './shared/schedule-core.js?v=2026.11.24-21';
+} from './shared/patterns.js?v=2026.11.28-1';
+import * as P from './shared/patterns.js?v=2026.11.28-1';
+import * as core from './shared/schedule-core.js?v=2026.11.28-1';
 
-const APP_VERSION = '2026.11.24-21';
+const APP_VERSION = '2026.11.28-1';
 const MAX_STATES = 50; // LIFX limit per /lights/states request
 
 // Colors used by "Identify strips": strip 1 red, 2 green, 3 blue …
@@ -839,7 +839,7 @@ function brightnessRow(g, now, p, online) {
 }
 
 const MOTION_NAME = Object.fromEntries(MOTIONS.map(m => [m.type, m.name]));
-const SHAPED = new Set(['wave', 'comet']); // motions that change how the pattern is painted
+const SHAPED = new Set(['wave', 'comet', 'twinkle']); // motions that change how the pattern is painted
 const isWhite = c => (parseColor(c).saturation ?? 0) < 0.05;
 
 // Every tab panel starts with what it does, and where that stands now.
@@ -926,7 +926,7 @@ const MOTION_ICON = {
   comet: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="12" r="2.6"/><path d="M14 12H3M13.5 9H6M13.5 15H6" opacity=".55"/></svg>',
   drift: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h12M3 15h18M12 6l3 3-3 3"/></svg>',
   breathe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.5" opacity=".55"/></svg>',
-  shimmer: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/></svg>',
+  twinkle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3.5l1.4 4.1L14.5 9l-4.1 1.4L9 14.5l-1.4-4.1L3.5 9l4.1-1.4z"/><path d="M17.5 13l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
   pulse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12h4l2-5 4 10 2.5-7 1.5 2h5"/></svg>',
   strobe: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2.5 5 13.5h6.5L10.5 21.5 19 10.5h-6.5z"/></svg>',
 };
@@ -965,33 +965,52 @@ function motionTab(g, now) {
     ic.innerHTML = MOTION_ICON[m.type];
     return el('button', {
       class: 'motion-tile' + (mo.type === m.type ? ' active' : '') + (m.type === 'none' ? ' wide' : ''), role: 'radio', 'aria-checked': String(mo.type === m.type),
-      onclick: () => mo.type !== m.type && apply({ ...mo, type: m.type }, m.name),
+      // Each motion starts at its own gentle speed and strength.
+      onclick: () => mo.type !== m.type && apply(freshMotion(m.type, mo.dir), m.name),
     }, ic, el('strong', { text: m.name }), el('span', { class: 'muted small', text: m.help }));
   };
+  // The chosen motion's settings sit right under its row, pointing up at it.
+  const controls = side => el('div', { class: `motion-controls point-${side}`, role: 'group', 'aria-label': `${MOTION_NAME[mo.type]} settings` },
+    slider('Speed', 'Slow', 'Fast', mo.speed, v => apply({ ...mo, speed: v }, 'Speed')),
+    hasStrength(mo.type) && slider('Strength', 'Subtle', 'Bold', mo.depth, v => apply({ ...mo, depth: v }, 'Strength')),
+    isTravel(mo.type) && el('div', { class: 'setting' },
+      el('span', { class: 'setting-name', text: 'Direction' }),
+      el('div', { class: 'segmented two grow', role: 'group', 'aria-label': 'Direction' },
+        ...[['forward', 'Forward'], ['backward', 'Back']].map(([d, label]) => el('button', {
+          class: mo.dir === d ? 'active' : '', onclick: () => mo.dir !== d && apply({ ...mo, dir: d }, 'Direction'),
+        }, label)))),
+    !isTravel(mo.type) && el('p', { class: 'muted small control-note', text: 'Each strip does this as a whole, so a pattern briefly shows as one color. Travel motions keep patterns intact.' }));
+  // Tiles two to a row; the settings go after the row holding the chosen tile.
+  const grid = [];
+  const addGroup = (label, items) => {
+    if (label) grid.push(el('div', { class: 'motion-group-label', text: label }));
+    items.forEach((m, k) => {
+      grid.push(tile(m));
+      const rowEnd = m.type === 'none' || k % 2 === 1 || k === items.length - 1;
+      const chosenInRow = m.type === 'none' ? mo.type === 'none'
+        : items.slice(k - (k % 2), k + 1).some(x => x.type === mo.type);
+      if (rowEnd && chosenInRow && mo.type !== 'none') {
+        const left = items.findIndex(x => x.type === mo.type) % 2 === 0;
+        grid.push(controls(left ? 'left' : 'right'));
+      }
+    });
+  };
+  addGroup(null, [MOTIONS[0]]);
+  addGroup('Travel along the lights', MOTIONS.filter(m => m.travel));
+  addGroup('In place', MOTIONS.filter(m => m.type !== 'none' && !m.travel));
   return panelWrap('How the lights move', state,
-    el('div', { class: 'motion-grid', role: 'radiogroup', 'aria-label': 'Motion' },
-      tile(MOTIONS[0]),
-      el('div', { class: 'motion-group-label', text: 'Travel along the lights' }),
-      ...MOTIONS.filter(m => m.travel).map(tile),
-      el('div', { class: 'motion-group-label', text: 'In place' }),
-      ...MOTIONS.filter(m => m.type !== 'none' && !m.travel).map(tile)),
-    mo.type !== 'none' && el('div', { class: 'panel-section settings-list' },
-      el('div', { class: 'setting' },
-        el('span', { class: 'setting-name', text: 'Speed' }),
-        el('div', { class: 'speed-control grow' },
-          el('span', { class: 'muted small', text: 'Slow' }),
-          el('input', {
-            type: 'range', min: 0, max: 100, value: Math.round(mo.speed * 100), 'aria-label': 'Speed, slow to fast',
-            onchange: e => apply({ ...mo, speed: e.target.value / 100 }, 'Speed'),
-          }),
-          el('span', { class: 'muted small', text: 'Fast' }))),
-      isTravel(mo.type) && el('div', { class: 'setting' },
-        el('span', { class: 'setting-name', text: 'Direction' }),
-        el('div', { class: 'segmented two grow', role: 'group', 'aria-label': 'Direction' },
-          ...[['forward', 'Forward'], ['backward', 'Back']].map(([d, label]) => el('button', {
-            class: mo.dir === d ? 'active' : '', onclick: () => mo.dir !== d && apply({ ...mo, dir: d }, 'Direction'),
-          }, label))))),
+    el('div', { class: 'motion-grid', role: 'radiogroup', 'aria-label': 'Motion' }, ...grid),
     el('p', { class: 'muted small panel-note', text: 'Changes this group now. A pattern’s own motion is set when you make it.' }));
+}
+
+// A labeled 0–1 slider that applies when released.
+function slider(name, low, high, value, onSet) {
+  return el('div', { class: 'setting' },
+    el('span', { class: 'setting-name', text: name }),
+    el('div', { class: 'speed-control grow' },
+      el('span', { class: 'muted small', text: low }),
+      el('input', { type: 'range', min: 0, max: 100, value: Math.round(value * 100), 'aria-label': `${name}, ${low.toLowerCase()} to ${high.toLowerCase()}`, onchange: e => onSet(e.target.value / 100) }),
+      el('span', { class: 'muted small', text: high })));
 }
 
 // Remember a motion change on what's showing, so "last played" (and the
@@ -1535,7 +1554,7 @@ function renderMotion() {
   if ($('#effect-seg').childElementCount !== MOTIONS.length) {
     $('#effect-seg').replaceChildren(...MOTIONS.map(m => el('button', { 'data-kind': m.type, onclick: () => {
       if (m.type === 'strobe' && maker.motion.type !== 'strobe' && !strobeOk()) return;
-      setMotion({ type: m.type });
+      setMotion(freshMotion(m.type, maker.motion.dir));
     } }, m.name)));
   }
   mark('#effect-seg button', 'kind', mo.type);
@@ -1543,6 +1562,8 @@ function renderMotion() {
   $('#dir-row').hidden = !isTravel(mo.type);
   mark('#dir-seg button', 'dir', mo.dir);
   $('#speed-slider').value = Math.round(mo.speed * 100);
+  $('#strength-row').hidden = !hasStrength(mo.type);
+  $('#strength-slider').value = Math.round(mo.depth * 100);
   $('#to-row').hidden = !['breathe', 'pulse'].includes(mo.type);
   $('#to-label').textContent = mo.type === 'pulse' ? 'Blinks to' : 'Fades to';
   $('#to-swatches').replaceChildren(...FADE_TO.map(c => el('button', {
@@ -1551,7 +1572,7 @@ function renderMotion() {
     style: c.name === 'Off' ? '' : `background:${c.css}`,
     onclick: () => setMotion({ to: c.api }),
   }, c.name === 'Dim' ? 'Dim' : c.name === 'Off' ? 'Off' : null)));
-  $('#motion-note').textContent = mo.type === 'none' ? '' : `${MOTION_HELP[mo.type]}.${['breathe', 'pulse', 'shimmer', 'strobe'].includes(mo.type) ? ' Each strip does this as a whole.' : ''}`;
+  $('#motion-note').textContent = mo.type === 'none' ? '' : `${MOTION_HELP[mo.type]}.${!isTravel(mo.type) ? ' Each strip does this as a whole, so a pattern briefly shows as one color.' : ''}`;
 }
 
 function setMotion(change) {
@@ -2992,6 +3013,15 @@ $('#speed-slider').addEventListener('input', e => {
   renderHeader();
   renderShowButton();
 });
+$('#strength-slider').addEventListener('input', e => {
+  if (!speedDragStart) speedDragStart = JSON.stringify({ seq: maker.seq, overrides: maker.overrides, motion: maker.motion });
+  maker.motion = { ...maker.motion, depth: e.target.value / 100 };
+  renderHeader();
+  renderShowButton();
+});
+$('#strength-slider').addEventListener('change', () => {
+  if (speedDragStart) { maker.history.push(speedDragStart); speedDragStart = null; renderHeader(); }
+});
 $('#speed-slider').addEventListener('change', () => {
   if (speedDragStart) {
     maker.history.push(speedDragStart);
@@ -3220,7 +3250,7 @@ function renderGradient() {
   if ($('#grad-motion').childElementCount !== MOTIONS.length) {
     $('#grad-motion').replaceChildren(...MOTIONS.map(x => el('button', { 'data-v': x.type, onclick: () => {
       if (x.type === 'strobe' && grad.motion.type !== 'strobe' && !strobeOk()) return;
-      grad.motion = { ...grad.motion, type: x.type };
+      grad.motion = freshMotion(x.type, grad.motion.dir);
       renderGradient();
     } }, x.name)));
   }
@@ -3229,6 +3259,9 @@ function renderGradient() {
   $('#grad-dir').hidden = !isTravel(m.motion.type);
   $('#grad-dir').textContent = m.motion.dir === 'backward' ? '← Back' : 'Forward →';
   $('#grad-speed').value = Math.round(m.motion.speed * 100);
+  $('#grad-strength-row').hidden = !hasStrength(m.motion.type);
+  $('#grad-strength').value = Math.round(m.motion.depth * 100);
+  $('#grad-dir-row').hidden = !isTravel(m.motion.type);
   $('#grad-presets').replaceChildren(...BUILTIN.filter(isGradient).map(pt => el('button', {
     class: 'preset', onclick: () => {
       if (gradDirty() && grad.editingId && !confirm(`Replace the colors of “${grad.name}” with ${pt.name}?`)) return;
@@ -3419,6 +3452,7 @@ document.querySelectorAll('#grad-blend button').forEach(b => b.addEventListener(
 
 $('#grad-dir').addEventListener('click', () => { grad.motion = { ...grad.motion, dir: grad.motion.dir === 'backward' ? 'forward' : 'backward' }; renderGradient(); });
 $('#grad-speed').addEventListener('change', e => { grad.motion = { ...grad.motion, speed: e.target.value / 100 }; renderGradient(); });
+$('#grad-strength').addEventListener('change', e => { grad.motion = { ...grad.motion, depth: e.target.value / 100 }; renderGradient(); });
 $('#grad-preview').addEventListener('click', () => {
   const m = grad;
   const g = groupById(m.gid);
