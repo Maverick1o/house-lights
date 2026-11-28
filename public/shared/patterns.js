@@ -504,40 +504,82 @@ export function motionRequests(mo, selector, lights = [], prefs = {}) {
   return [{ selector, effect: wave[0], body: { color: wave[1], period: periodFor(mo.type, mo.speed), cycles: 100000, persist: false, power_on: true } }];
 }
 
+// ----- Making moving shapes look seamless across separate strips -----
+// Each strip (each power pack/controller) runs LIFX's move effect on its own:
+// what leaves one end wraps round to the start of the same strip, and never
+// passes to the next strip. So the shapes are fitted to the strips:
+//   • the repeat length divides every strip's length, so no strip has a seam
+//     where it wraps, and
+//   • each strip starts exactly where the one before it leaves off,
+// and with every strip moving the same number of lights per second, a comet
+// leaving one strip is met by one entering the next, as if it crossed over.
+
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+const divisors = n => Array.from({ length: n }, (_, i) => i + 1).filter(d => n % d === 0);
+
+/** The lengths of the strips along a string of positions ([{ light }…], in order). */
+export function stripLengths(pos) {
+  const out = [];
+  let last = null;
+  for (const p of pos) {
+    if (p.light !== last) { out.push(0); last = p.light; }
+    out[out.length - 1]++;
+  }
+  return out.length ? out : [pos.length];
+}
+
 /**
- * The cells as they're painted for a motion. Wave and comet shape the
- * brightness along the string (the move effect then rolls that shape along);
- * every other motion paints the pattern as it is.
+ * A repeat length for each strip near `target`. One length shared by all the
+ * strips if possible (it divides every strip), otherwise each strip's own
+ * nearest divisor, so at least no strip has a seam.
  */
-export function motionCells(cells, mo) {
+export function fitPeriods(lengths, target) {
+  const near = (cands, fallback) => cands.length ? cands.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a)) : fallback;
+  const ok = d => d >= Math.max(4, target * 0.5) && d <= target * 2;
+  const shared = near(divisors(lengths.reduce(gcd)).filter(ok), 0);
+  if (shared) return lengths.map(() => shared);
+  return lengths.map(L => near(divisors(L).filter(ok), L <= target * 2 ? L : near(divisors(L).filter(d => d >= 4), L)));
+}
+
+/**
+ * The cells as they're painted for a motion. Wave, comet and twinkle shape
+ * the brightness along the string (fitted to each strip, see above); every
+ * other motion paints the pattern as it is.
+ *   lengths: the strips' lengths in order (defaults to one strip).
+ */
+export function motionCells(cells, mo, lengths = [cells.length]) {
+  if (!['wave', 'comet', 'twinkle'].includes(mo?.type)) return cells;
   const n = cells.length;
   const depth = typeof mo?.depth === 'number' ? mo.depth : motionInfo(mo?.type).depth ?? 0.4;
   const scale = (x, f) => ({ c: x.c, b: x.b > 0 && f > 0 ? Math.max(0.01, Math.round(x.b * f * 100) / 100) : 0 });
-  if (mo?.type === 'wave') {
-    // Bands dip only as far as Strength says (subtle: to about 60%).
-    const L = Math.max(8, Math.min(30, Math.round(n / 4)));
-    return cells.map((x, i) => scale(x, 1 - depth + depth * (0.5 + 0.5 * Math.cos((2 * Math.PI * i) / L))));
-  }
-  if (mo?.type === 'comet') {
-    // Between comets the string keeps a soft glow, unless Strength is all the way up.
-    const S = Math.max(10, Math.min(24, Math.round(n / 4)));
-    const tail = Math.round(S * 0.6);
-    const glow = 0.35 * (1 - depth);
-    return cells.map((x, i) => {
-      // How far behind its comet's head this light is (the head leads the way it moves).
-      const d = mo.dir === 'backward' ? i % S : (S - (i % S)) % S;
+  const sum = lengths.reduce((a, b) => a + b, 0);
+  const segs = sum === n ? lengths : [n];
+  const target = mo.type === 'twinkle' ? 30 : Math.max(10, Math.min(24, Math.round(n / 4)));
+  const periods = fitPeriods(segs, target);
+  // Each light's place within its strip's repeat.
+  const place = [];
+  segs.forEach((L, k) => { for (let j = 0; j < L; j++) place.push([j % periods[k], periods[k]]); });
+  const rnd = k => { const v = Math.sin(k * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); };
+  return cells.map((x, i) => {
+    const [q, P] = place[i];
+    if (mo.type === 'wave') {
+      // Bands dip only as far as Strength says (subtle: to about 60%).
+      return scale(x, 1 - depth + depth * (0.5 + 0.5 * Math.cos((2 * Math.PI * q) / P)));
+    }
+    if (mo.type === 'comet') {
+      // How far behind its comet's head this light is (the head leads the way
+      // it moves). Between comets the string keeps a soft glow, unless
+      // Strength is all the way up.
+      const tail = Math.max(2, Math.round(P * 0.6));
+      const d = mo.dir === 'backward' ? q : (P - q) % P;
       const f = d === 0 ? 1 : d < tail ? Math.exp(-d / (tail / 3)) : 0;
-      return scale(x, Math.max(glow, f));
-    });
-  }
-  if (mo?.type === 'twinkle') {
-    // Each light a little different (with an occasional bright sparkle); as
-    // the slow move carries them along, the string seems to glimmer while its
-    // colors stay where they are.
-    const rnd = k => { const v = Math.sin(k * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); };
-    return cells.map((x, i) => scale(x, rnd(i) > 0.88 ? 1 : 1 - depth * (0.25 + 0.75 * rnd(i + 1000))));
-  }
-  return cells;
+      return scale(x, Math.max(0.35 * (1 - depth), f));
+    }
+    // Twinkle: each light a little different, with an occasional sparkle; as
+    // the slow move carries them along, the string glimmers while its colors
+    // stay where they are.
+    return scale(x, rnd(q) > 0.88 ? 1 : 1 - depth * (0.25 + 0.75 * rnd(q + 1000)));
+  });
 }
 
 // ---------- What a schedule shows ----------
@@ -565,7 +607,7 @@ export function expandPattern(pattern, lights, prefs) {
   const pos = positions(orderLights(lights, prefs), prefs);
   return {
     name: pattern.name,
-    states: cellsToStates(pos, motionCells(patternCells(pattern, prefs, pos.length), patternMotion(pattern)), 1),
+    states: cellsToStates(pos, motionCells(patternCells(pattern, prefs, pos.length), patternMotion(pattern), stripLengths(pos)), 1),
     motion: patternMotion(pattern),
   };
 }

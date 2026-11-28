@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  C, cell, BUILTIN, positions, layoutCells, inSeason, gradientCells, gradientAt, gradientSettings, orderLights, patternCells, cellsToStates, resolvePattern, expandPattern, normalizeMotion, motionRequests, motionCells, MOTIONS,
+  C, cell, BUILTIN, positions, layoutCells, inSeason, gradientCells, gradientAt, gradientSettings, orderLights, patternCells, cellsToStates, resolvePattern, expandPattern, normalizeMotion, motionRequests, motionCells, MOTIONS, fitPeriods, stripLengths,
 } from '../public/shared/patterns.js';
 
 const strip = (id, label, count) => ({ id, label, zones: { count }, product: { capabilities: { has_multizone: true } } });
@@ -210,5 +210,22 @@ test('wave, comet and twinkle shape brightness gently; Strength makes them bolde
   assert.deepEqual(motionCells(cells, { type: 'chase' }), cells);
   const shaped = expandPattern({ id: 'p', loop: [cell(C.Red)], motion: { type: 'wave' } }, [strip('a', 'A', 40)], {});
   assert.ok(new Set(shaped.states.map(st => st.brightness)).size > 3, 'schedules paint the wave shape too');
+});
+
+test('moving shapes fit every strip, so no strip has a seam and strips line up at the joins', () => {
+  assert.deepEqual(fitPeriods([15, 30, 75], 19), [15, 15, 15], 'one spacing that divides every strip');
+  assert.deepEqual(fitPeriods([16, 33], 15), [16, 11], 'otherwise each strip gets its own seamless spacing');
+  const lengths = [15, 30, 75];
+  const cells = Array.from({ length: 120 }, () => cell(C.Red));
+  for (const type of ['comet', 'wave', 'twinkle']) {
+    const b = motionCells(cells, { ...normalizeMotion(type), depth: 1 }, lengths).map(x => x.b);
+    const P = type === 'twinkle' ? 30 : 15;
+    const period = fitPeriods(lengths, P)[0];
+    // The whole string repeats exactly every `period` lights, across the joins...
+    for (let i = period; i < 120; i++) assert.equal(b[i], b[i - period], `${type} at ${i}`);
+    // ...and each strip's length is a whole number of repeats, so its wrap is seamless.
+    for (const L of lengths) assert.equal(L % period, 0);
+  }
+  assert.deepEqual(stripLengths([{ light: 'a' }, { light: 'a' }, { light: 'b' }]), [2, 1]);
 });
 

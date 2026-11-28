@@ -19,11 +19,11 @@ import {
   COLORS, C, cell, BUILTIN, isMultizone, stripLength, tile, cellsToStates, withDefaults, orderLights,
   normalizeMotion, patternMotion, legacyEffect, motionRequests, motionCells, MOTIONS, isTravel, hasStrength, freshMotion, resolvePattern, DEFAULT_TO,
   builtinById, inSeason, CATEGORIES, layoutCells, spacingOf,
-} from './shared/patterns.js?v=2026.11.28-1';
-import * as P from './shared/patterns.js?v=2026.11.28-1';
-import * as core from './shared/schedule-core.js?v=2026.11.28-1';
+} from './shared/patterns.js?v=2026.11.28-2';
+import * as P from './shared/patterns.js?v=2026.11.28-2';
+import * as core from './shared/schedule-core.js?v=2026.11.28-2';
 
-const APP_VERSION = '2026.11.28-1';
+const APP_VERSION = '2026.11.28-2';
 const MAX_STATES = 50; // LIFX limit per /lights/states request
 
 // Colors used by "Identify strips": strip 1 red, 2 green, 3 blue …
@@ -311,7 +311,8 @@ async function sendStates(states, what) {
 // own direction if it's laid reversed, so the whole string flows together).
 async function startMotion(selector, mo, lights) {
   const prefs = gp(lights[0]?.group?.id || 'none');
-  for (const r of motionRequests(mo, selector, lights, prefs)) await api('POST', `/lights/${enc(r.selector)}/effects/${r.effect}`, r.body);
+  // All strips at once, so they start in step.
+  await Promise.all(motionRequests(mo, selector, lights, prefs).map(r => api('POST', `/lights/${enc(r.selector)}/effects/${r.effect}`, r.body)));
 }
 
 // Paint cells along a set of strips, then optionally start the motion.
@@ -319,7 +320,7 @@ async function paint(selector, pos, cells, level, effect = 'none') {
   step('stopping any animation…');
   await effectsOff(selector);
   const mo = normalizeMotion(effect);
-  await sendStates(cellsToStates(pos, motionCells(cells, mo), level), `painting ${pos.length} lights`);
+  await sendStates(cellsToStates(pos, motionCells(cells, mo, P.stripLengths(pos)), level), `painting ${pos.length} lights`);
   if (mo.type !== 'none') {
     step(`starting ${mo.type}…`);
     await startMotion(selector, mo, [...new Set(pos.map(p => p.light))]);
@@ -781,7 +782,7 @@ function groupStatus(g, now, on, online) {
     title: patternLabel(now.name, now.id) + moving,
     detail: now.scheduled ? `From your schedule · fades off at ${t(now.until)}` : now.until ? `Until the ${t(now.until)} fade-off` : '',
     // As painted: wave and comet shape the brightness along the string.
-    cells: now.cells && motionCells(now.cells, normalizeMotion(now.effect)),
+    cells: now.cells && motionCells(now.cells, normalizeMotion(now.effect), P.stripLengths(positions(g.lights, g.id))),
     // Unknown cells (e.g. someone else's pattern): use the lights' own colors.
     colors: now.cells ? now.cells.filter(x => x.b > 0).map(cellCss) : lightColors(),
   };
@@ -2297,7 +2298,7 @@ function scheduleSnapshot(g, ref) {
   const pos = positions(g.lights, g.id);
   return {
     name: ref.source === 'last' ? (pt ? pt.name : 'Last played') : use.name,
-    states: cellsToStates(pos, motionCells(patternCells(use, g.id, pos.length), patternMotion(use)), 1),
+    states: cellsToStates(pos, motionCells(patternCells(use, g.id, pos.length), patternMotion(use), P.stripLengths(pos)), 1),
     motion: patternMotion(use),
   };
 }

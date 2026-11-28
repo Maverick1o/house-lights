@@ -764,3 +764,24 @@ test('schedules accept the new motions and start them gently when fully on', asy
   assert.equal(call.body.color, 'brightness:0.7');
 });
 
+test('during a scheduled evening with motion, strips are lined up again once an hour', async () => {
+  const { app, lifxCalls, setClock } = setup();
+  const { admin } = await setUpAdmin(app);
+  await admin.call('PUT', 'schedules/home/evening01', { schedule: schedule() }); // chase, fully on at sunset
+  const plan = planFor({ ...schedule(), location: NYC }, { y: 2026, m: 12, d: 21 });
+  let n = 0;
+  const tickAt = async t => { setClock(t); return (await tickReq(app, `good-rs-${n++}`)).json(); };
+  assert.deepEqual((await tickAt(plan.fullOn.getTime() + 30 * 60000)).ran, [], 'not in the first hour');
+  lifxCalls.length = 0;
+  let r = await tickAt(plan.fullOn.getTime() + 61 * 60000);
+  assert.deepEqual(r.ran.map(x => x.kind), ['resync']);
+  assert.ok(lifxCalls.some(c => c.body?.states) && /effects\/move$/.test(lifxCalls.at(-1).url), 'repainted, then moving again');
+  assert.deepEqual((await tickAt(plan.fullOn.getTime() + 70 * 60000)).ran, [], 'once per hour');
+  // Someone picked something else tonight: leave it alone.
+  await admin.call('PUT', 'prefs/house/home', { prefs: { groups: { 'g-holiday': { last: { name: 'Snow', cells: [{ c: 'kelvin:4000 saturation:0', b: 1 }], at: plan.fullOn.getTime() } } } } });
+  lifxCalls.length = 0;
+  r = await tickAt(plan.fullOn.getTime() + 121 * 60000);
+  assert.equal(r.ran[0].skipped, true);
+  assert.equal(lifxCalls.filter(c => c.method !== 'GET').length, 0);
+});
+
