@@ -229,3 +229,12 @@ test('moving shapes fit every strip, so no strip has a seam and strips line up a
   assert.deepEqual(stripLengths([{ light: 'a' }, { light: 'a' }, { light: 'b' }]), [2, 1]);
 });
 
+
+test('in-place motions are asked to run for at least a whole day', () => {
+  for (const type of ['breathe', 'pulse', 'strobe']) {
+    for (const speed of [0, 0.5, 1]) {
+      const { period, cycles } = motionRequests({ type, speed, depth: 0.5 }, 'group_id:g')[0].body;
+      assert.ok(period * cycles >= 24 * 3600, `${type} at ${speed}: ${period * cycles}s`);
+    }
+  }
+});
