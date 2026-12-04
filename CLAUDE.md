@@ -2,7 +2,7 @@
 
 iPhone web app for controlling the family's LIFX lights across several houses. Passkey (Face ID) sign-in; each person only reaches the houses they were invited to. Houses share a library of patterns, colors and schedules, and the app supports motions (Wave, Comet, Shimmer and others) across light strips.
 
-- Repo: `Maverick1o/house-lights` (GitHub), branch `main`. On Kevin's Mac it's at `~/house-lights/lifx-family-lights`.
+- Repo: `Maverick1o/house-lights` (GitHub), branch `main`. On Kevin's Mac it's at `~/house-lights`.
 
 - Live: https://house-lights-sigma.vercel.app (Vercel Hobby)
 - Storage: Upstash Redis (passkeys, sessions, invites, synced settings)
