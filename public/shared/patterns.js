@@ -448,6 +448,9 @@ export const freshMotion = (type, dir = 'forward') => normalizeMotion(type, { di
 const OLD_SPEEDS = { slow: 0.2, medium: 0.5, fast: 0.8 }; // patterns saved before the slider
 export const DEFAULT_TO = 'brightness:0.05';
 
+/** How long an in-place motion is asked to keep going: a full day. */
+export const MOTION_RUN_SECONDS = 24 * 3600;
+
 export const periodFor = (type, speed) => {
   const p = PERIODS[type];
   return p && Math.round(p.slow * (p.fast / p.slow) ** speed * 100) / 100;
@@ -501,7 +504,10 @@ export function motionRequests(mo, selector, lights = [], prefs = {}) {
     strobe: ['pulse', dipTo(1 - depth)],
   }[mo.type];
   if (!wave) return [];
-  return [{ selector, effect: wave[0], body: { color: wave[1], period: periodFor(mo.type, mo.speed), cycles: 100000, persist: false, power_on: true } }];
+  // LIFX waveforms always run a set number of times, so ask for at least a
+  // whole day of them (fast strobes and pulses used to end after an hour or two).
+  const period = periodFor(mo.type, mo.speed);
+  return [{ selector, effect: wave[0], body: { color: wave[1], period, cycles: Math.max(100000, Math.ceil(MOTION_RUN_SECONDS / period)), persist: false, power_on: true } }];
 }
 
 // ----- Making moving shapes look seamless across separate strips -----

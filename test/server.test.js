@@ -89,7 +89,7 @@ class FakeAuthenticator {
 
 // ---------- harness ----------
 
-function setup({ env = ENV, withStore = true, lifxFails = false } = {}) {
+function setup({ env = ENV, withStore = true, lifxFails = false, lights = null } = {}) {
   let clock = Date.parse('2026-11-23T12:00:00Z');
   const now = () => clock;
   const store = withStore ? createMemoryStore(now) : null;
@@ -98,7 +98,7 @@ function setup({ env = ENV, withStore = true, lifxFails = false } = {}) {
     lifxCalls.push({ url, method: init.method, token: init.headers.authorization, body: init.body ? JSON.parse(init.body) : null });
     if (lifxFails) return new Response('{"error":"offline"}', { status: 503 });
     if (init.headers.authorization === 'Bearer tok-bad') return new Response('{"error":"Bad token"}', { status: 401 });
-    if (init.method === 'GET') return new Response(JSON.stringify([{ id: 'd073', label: 'Roofline' }]), { status: 200 });
+    if (init.method === 'GET') return new Response(JSON.stringify(lights ? lights() : [{ id: 'd073', label: 'Roofline' }]), { status: 200 });
     return new Response('{"results":[{"id":"d073","status":"ok"}]}', { status: 207 });
   };
   const timerInstalls = [];
@@ -785,3 +785,106 @@ test('during a scheduled evening with motion, strips are lined up again once an 
   assert.equal(lifxCalls.filter(c => c.method !== 'GET').length, 0);
 });
 
+
+// ---------- keeping motions moving ----------
+
+const strip = (id, extra = {}) => ({
+  id, label: id, power: 'on', connected: true, effect: 'OFF', brightness: 1,
+  product: { capabilities: { has_multizone: true } }, zones: { count: 30 }, group: { id: 'g-holiday' }, ...extra,
+});
+const picked = (effect, at) => ({ groups: { 'g-holiday': { last: { name: 'Mine', cells: [{ c: 'hue:0 saturation:1', b: 1 }], effect, at } } } });
+
+test('a motion picked by hand is started again on any strip that stopped moving', async () => {
+  let lights = [strip('s1', { effect: 'MOVE' }), strip('s2')];
+  const { app, lifxCalls, setClock } = setup({ lights: () => lights });
+  const { admin } = await setUpAdmin(app);
+  const t0 = Date.parse('2026-11-23T14:00:00Z');
+  await admin.call('PUT', 'prefs/house/home', { prefs: picked({ type: 'comet', dir: 'forward', speed: 0.4, depth: 0.6 }, t0) });
+  let n = 0;
+  const tickAt = async t => { setClock(t); lifxCalls.length = 0; return (await tickReq(app, `good-km-${n++}`)).json(); };
+
+  let r = await tickAt(t0 + 60000);
+  assert.equal(lifxCalls.length, 0, 'left alone just after it was picked');
+
+  r = await tickAt(t0 + 40 * 60000);
+  const posts = lifxCalls.filter(c => c.method === 'POST');
+  assert.deepEqual(posts.map(c => c.url.replace(/^.*\/lights\//, '')), ['id%3As2/effects/move'], 'only the strip standing still');
+  assert.equal(posts[0].body.power_on, false, 'never turns lights on');
+  assert.deepEqual(r.ran.map(x => [x.kind, x.motion, x.restarted]), [['keep-moving', 'comet', 1]]);
+
+  lights = [strip('s1', { effect: 'MOVE' }), strip('s2', { effect: 'MOVE' })];
+  r = await tickAt(t0 + 45 * 60000);
+  assert.equal(lifxCalls.filter(c => c.method === 'POST').length, 0, 'all moving: nothing to do');
+
+  // Offline strips are left for later; a strip that's off isn't turned on.
+  lights = [strip('s1', { connected: false }), strip('s2', { power: 'off' }), strip('s3', { effect: 'MOVE' })];
+  await tickAt(t0 + 50 * 60000);
+  assert.equal(lifxCalls.filter(c => c.method === 'POST').length, 0);
+
+  // Turned off by hand: the motion doesn't come back when they're turned on again.
+  lights = [strip('s1', { power: 'off' }), strip('s2', { power: 'off' })];
+  await tickAt(t0 + 55 * 60000);
+  lights = [strip('s1'), strip('s2')];
+  await tickAt(t0 + 60 * 60000);
+  assert.equal(lifxCalls.filter(c => c.method === 'POST').length, 0, 'stays steady after being turned off');
+});
+
+test('motions picked by hand are not kept going forever, and steady or in-place ones are left alone', async () => {
+  const lights = [strip('s1')];
+  const { app, lifxCalls, setClock } = setup({ lights: () => lights });
+  const { admin } = await setUpAdmin(app);
+  const t0 = Date.parse('2026-11-23T14:00:00Z');
+  for (const [effect, label] of [[{ type: 'none' }, 'steady'], [{ type: 'breathe', speed: 0.3 }, 'breathe']]) {
+    await admin.call('PUT', 'prefs/house/home', { prefs: picked(effect, t0) });
+    setClock(t0 + 30 * 60000);
+    lifxCalls.length = 0;
+    await tickReq(app, `good-${label}`);
+    assert.equal(lifxCalls.length, 0, label);
+  }
+  await admin.call('PUT', 'prefs/house/home', { prefs: picked({ type: 'wave', speed: 0.3 }, t0) });
+  setClock(t0 + 13 * 3600000);
+  lifxCalls.length = 0;
+  await tickReq(app, 'good-old');
+  assert.equal(lifxCalls.length, 0, 'half a day later it is no longer looked after');
+});
+
+test('a scheduled evening keeps its motion going, and a motion picked during it wins until the fade-off', async () => {
+  let lights = [strip('s1'), strip('s2', { effect: 'MOVE' })];
+  const { app, lifxCalls, setClock } = setup({ lights: () => lights });
+  const { admin } = await setUpAdmin(app);
+  await admin.call('PUT', 'schedules/home/evening01', { schedule: schedule() }); // chase
+  const plan = planFor({ ...schedule(), location: NYC }, { y: 2026, m: 12, d: 21 });
+  let n = 0;
+  const tickAt = async t => { setClock(t); lifxCalls.length = 0; return (await tickReq(app, `good-se-${n++}`)).json(); };
+  await tickAt(plan.fadeInStart.getTime() + 60000);
+  await tickAt(plan.fullOn.getTime() + 60000); // the scheduled motion starts
+
+  let r = await tickAt(plan.fullOn.getTime() + 20 * 60000);
+  assert.deepEqual(r.ran.map(x => [x.kind, x.motion, x.restarted]), [['keep-moving', 'chase', 1]]);
+
+  // Someone picks Comet: that's what's kept going now.
+  await admin.call('PUT', 'prefs/house/home', { prefs: picked({ type: 'comet', speed: 0.4, depth: 0.6 }, plan.fullOn.getTime() + 25 * 60000) });
+  r = await tickAt(plan.fullOn.getTime() + 35 * 60000);
+  assert.deepEqual(r.ran.map(x => [x.kind, x.motion]), [['keep-moving', 'comet']]);
+
+  // Once the schedule fades the lights off, nothing is started again.
+  await tickAt(plan.fadeOutStart.getTime() + 60000);
+  r = await tickAt(plan.fadeOutStart.getTime() + 10 * 60000);
+  assert.equal(lifxCalls.filter(c => c.method === 'POST' && /effects\/move/.test(c.url)).length, 0);
+  assert.deepEqual(r.ran, []);
+});
+
+test('the scheduled motion does not replace one picked while the lights faded on', async () => {
+  const { app, lifxCalls, setClock } = setup();
+  const { admin } = await setUpAdmin(app);
+  await admin.call('PUT', 'schedules/home/evening01', { schedule: schedule() }); // chase
+  const plan = planFor({ ...schedule(), location: NYC }, { y: 2026, m: 12, d: 21 });
+  setClock(plan.fadeInStart.getTime() + 60000);
+  await tickReq(app, 'good-pf-1');
+  await admin.call('PUT', 'prefs/house/home', { prefs: picked({ type: 'twinkle', speed: 0.25 }, plan.fadeInStart.getTime() + 10 * 60000) });
+  setClock(plan.fullOn.getTime() + 60000);
+  lifxCalls.length = 0;
+  const r = await (await tickReq(app, 'good-pf-2')).json();
+  assert.deepEqual(r.ran.map(x => [x.kind, !!x.skipped]), [['motion', true]]);
+  assert.equal(lifxCalls.filter(c => c.method === 'POST').length, 0);
+});
